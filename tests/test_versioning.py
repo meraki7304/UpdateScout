@@ -761,7 +761,7 @@ class TestCacheAndStorage(unittest.TestCase):
         cfg = load_watch_config(self.base_dir)
         self.assertTrue(cfg.ok)
         self.assertEqual(cfg.repo_map["name:Ruff"], "astral-sh/ruff")
-        self.assertIn("winget:ClashVergeRev.ClashVergeRev", cfg.repo_map)
+        self.assertIn("winget:Kuingsmile.PicList", cfg.repo_map)
         self.assertEqual(len(cfg.standalone), 1)
         st = cfg.standalone[0]
         self.assertEqual(st.key, "standalone:clash")
@@ -861,14 +861,38 @@ class TestCacheAndStorage(unittest.TestCase):
         workspace_root = Path(__file__).resolve().parent.parent
         cfg = load_watch_config(workspace_root)
         self.assertTrue(cfg.ok, msg=cfg.error)
-        self.assertEqual(
-            cfg.repo_map.get("winget:ClashVergeRev.ClashVergeRev"),
-            "clash-verge-rev/clash-verge-rev",
-        )
-        self.assertEqual(
-            cfg.repo_map.get("winget:Kuingsmile.PicList"),
-            "Kuingsmile/PicList",
-        )
+        self.assertEqual(cfg.repo_map, {})
+        self.assertEqual(cfg.standalone, [])
+
+
+class TestSoftwareDisplayFacts(unittest.TestCase):
+    def test_publisher_type_and_update_source_are_independent(self) -> None:
+        from sofc.models import ActionKind, Category, PackageItem, PackageStatus
+
+        def app(**kwargs):
+            values = dict(key="", id="Microsoft.VisualStudioCode", name="Visual Studio Code",
+                          provider="winget", source="winget", installed="1.0")
+            values.update(kwargs)
+            return PackageItem(**values)
+
+        microsoft = app(publisher="Microsoft Corporation", preferred_method="silent")
+        self.assertEqual(microsoft.to_ui_dict()["display_facts"], {
+            "type": "普通应用", "publisher": "Microsoft Corporation", "update_source": "WinGet",
+        })
+        module = app(category=Category.SYSTEM, publisher="Microsoft Corporation", is_noise=True)
+        self.assertEqual(module.display_facts()["type"], "系统组件")
+        self.assertEqual(module.display_facts()["update_source"], "仅查看")
+        github = app(github_repo="example/demo", via_github=True, preferred_method="github_asset")
+        self.assertEqual(github.display_facts()["update_source"], "GitHub")
+        self.assertEqual(github.display_facts()["publisher"], "未知")
+        github.preferred_method = "silent"
+        self.assertEqual(github.display_facts()["update_source"], "WinGet")
+        github.status = PackageStatus.MISMATCH_BLOCKED
+        self.assertEqual(github.display_facts()["update_source"], "已拦截")
+        store = app(action_kind=ActionKind.OPEN_STORE)
+        self.assertEqual(store.display_facts()["update_source"], "微软商店")
+        unknown = app(provider="portable", source="")
+        self.assertEqual(unknown.display_facts()["update_source"], "未知")
 
 
 if __name__ == "__main__":

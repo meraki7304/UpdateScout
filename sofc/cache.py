@@ -22,10 +22,8 @@ WATCH_FILENAME = "github_watch.json"
 CACHE_DB_FILENAME = "cache.sqlite"
 SETTINGS_FILENAME = "settings.json"
 
-DEFAULT_GITHUB_PRESET: dict[str, str] = {
-    "winget:ClashVergeRev.ClashVergeRev": "clash-verge-rev/clash-verge-rev",
-    "winget:Kuingsmile.PicList": "Kuingsmile/PicList",
-}
+# Discover upstream repositories from the catalogue; presets are deliberately empty.
+DEFAULT_GITHUB_PRESET: dict[str, str] = {}
 
 _VALID_THEMES = frozenset({"auto", "light", "dark"})
 _VALID_GLOBAL_UPDATE_METHODS = frozenset(GLOBAL_UPDATE_METHOD_OPTIONS)

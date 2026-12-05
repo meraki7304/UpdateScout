@@ -888,7 +888,8 @@ def _resolve_download_source(
     prefer_github = bool(
         item.github_repo
         and (
-            item.via_github
+            item.metadata.get("github_preferred") is True
+            or item.via_github
             or item.provider != "winget"
             or item.action_kind == ActionKind.OPEN_RELEASE
         )
@@ -897,7 +898,8 @@ def _resolve_download_source(
         gh_info = _try_github()
         if gh_info.get("url"):
             return gh_info
-        if item.provider != "winget":
+        if item.provider != "winget" or item.metadata.get("github_preferred") is True:
+            gh_info["error"] = gh_info.get("error") or "GitHub 未找到适用安装包，可打开发布页检查"
             return gh_info
 
     wg_info = _default_installer_resolver(item, token) or {}

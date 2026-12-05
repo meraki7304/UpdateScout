@@ -331,6 +331,46 @@ class TestPeAndCommandHelpers(unittest.TestCase):
 
 
 class TestWinGetProviderScan(unittest.TestCase):
+    def test_github_catalogue_discovery_without_upgrade_or_mapping(self) -> None:
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from sofc.cache import WatchConfig
+        from sofc.models import PackageItem
+        from sofc.providers.github import GitHubEnricher
+
+        with TemporaryDirectory() as tmp:
+            with AppStorage(base_dir=Path(tmp), data_dir=Path(tmp)) as storage:
+                provider = WinGetProvider()
+                def item(pkg_id="Vendor.Demo", publisher="Example Labs", **flags):
+                    return PackageItem(key="", id=pkg_id, name="Demo", installed="1.0.0",
+                        provider="winget", source="winget", publisher=publisher,
+                        action_kind=ActionKind.READ_ONLY, status=PackageStatus.UP_TO_DATE, **flags)
+
+                good, conflicting, pinned = item(), item(publisher="Unrelated Corp"), item("Other.Pinned", is_pinned=True)
+                show = ("Publisher: Example Labs\n"
+                        "Release Notes Url: https://github.com/example/demo/releases/tag/v1.0.0\n"
+                        "Installer Url: https://github.com/example/demo/releases/download/v1.0.0/setup.exe\n")
+                with patch.object(provider, "_run_winget", return_value=(0, show, "")) as run:
+                    provider.populate_github_metadata([good, conflicting, pinned], storage)
+                    from_cache = item()
+                    provider.populate_github_metadata([from_cache], storage)
+                    run.assert_called_once()
+                    call = run.call_args.args[0]
+                    self.assertEqual(call[:7], ["show", "--id", "Vendor.Demo", "--exact", "--source", "winget", "--accept-source-agreements"])
+                self.assertEqual(good.github_repo, "example/demo")
+                self.assertEqual(good.metadata["github_manifest_installer_repo"], "example/demo")
+                self.assertEqual(from_cache.github_repo, "example/demo")
+                self.assertFalse(conflicting.github_repo)
+                self.assertFalse(pinned.github_repo)
+                watch = WatchConfig()
+                with patch("sofc.providers.github.probe_latest_tag_302", return_value=(
+                    "v1.1.0", "https://github.com/example/demo/releases/tag/v1.1.0"
+                )):
+                    GitHubEnricher().enrich_items([good], watch, storage)
+                self.assertEqual(good.available, "v1.1.0")
+                self.assertTrue(good.via_github)
+                self.assertTrue(good.metadata["github_preferred"])
+
     def test_scan_unknown_mismatch_barrier_cuda_msix_self_managed_and_pins(self) -> None:
         list_stdout = (
             "Name                        Id                                                    Version    Available  Source\n"

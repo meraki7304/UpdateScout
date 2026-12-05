@@ -520,6 +520,40 @@ class TestDevEnvParsers(unittest.TestCase):
 
 
 class TestScanEngine(unittest.TestCase):
+    def test_scan_discovers_unmapped_github_updates_when_winget_is_current(self) -> None:
+        from unittest.mock import patch
+        from sofc.providers.github import GitHubEnricher
+        from sofc.providers.winget import WinGetProvider
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with AppStorage(base_dir=root, data_dir=root) as storage:
+                item = PackageItem(key="", provider="winget", id="Demo.Native", name="Example App",
+                    source="winget", installed="1.0.0", available="", publisher="Example Inc.",
+                    action_kind=ActionKind.READ_ONLY, status=PackageStatus.UP_TO_DATE)
+                winget = WinGetProvider()
+                class EmptyDev:
+                    def scan(self, *_args, **_kwargs):
+                        return [], []
+
+                engine = ScanEngine(storage, winget_provider=winget, dev_provider=EmptyDev(),
+                    github_enricher=GitHubEnricher(auth_token=""))
+                url = "https://github.com/example/native/releases/tag/v2.0.0"
+                text = ("Publisher: Example Inc.\n"
+                        "Installer Url: https://github.com/example/native/releases/download/v1.0.0/setup.exe\n")
+                with (
+                    patch.object(winget, "scan", return_value=([item], [])),
+                    patch.object(winget, "_run_winget", return_value=(0, text, "")) as lookup,
+                    patch("sofc.providers.github.probe_latest_tag_302", return_value=("v2.0.0", url)) as probe,
+                ):
+                    result = engine.scan()
+                lookup.assert_called_once()
+                probe.assert_called_once_with("example/native", timeout=12)
+                self.assertFalse(result.warnings)
+                self.assertEqual(result.items[0].github_repo, "example/native")
+                self.assertEqual(result.items[0].available, "v2.0.0")
+                self.assertEqual(result.items[0].preferred_method, "github_asset")
+
     def test_scan_engine_two_phase_ignore_and_notes_routing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

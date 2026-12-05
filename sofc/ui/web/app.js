@@ -446,6 +446,10 @@
 
   function formatSourceMeta(item) {
     if (!item) return "";
+    if (item.display_facts) {
+      const facts = item.display_facts;
+      return ["类型：" + facts.type, "发布者：" + facts.publisher, "更新来源：" + facts.update_source].join(" · ");
+    }
     const parts = [];
     const ownerLow = String(item.owner || "").trim().toLowerCase();
     const provLow = String(item.provider || "").trim().toLowerCase();
@@ -1614,17 +1618,15 @@
         `<button type="button" class="meta-chip copyable mono" data-inspector-action="copy-id" title="点击复制软件包 ID">${escapeHtml(item.id)}</button>`
       );
     }
-    if (item.publisher) {
-      metaChips.push(`<span class="meta-chip">${escapeHtml(item.publisher)}</span>`);
-    }
-    const catLabel = CATEGORY_LABELS[item.category] || "";
-    if (catLabel) {
-      metaChips.push(`<span class="meta-chip">${escapeHtml(catLabel)}</span>`);
-    }
-    const srcShort = formatSourceMeta(item).split(" · ")[0];
-    if (srcShort) {
-      metaChips.push(`<span class="meta-chip">${escapeHtml(srcShort)}</span>`);
-    }
+    const facts = item.display_facts || {};
+    [
+      ["类型", facts.type || (item.is_noise || item.category === "system" ? "系统组件" : "普通应用")],
+      ["发布者", facts.publisher || item.publisher || "未知"],
+      ["更新来源", facts.update_source || "未知"],
+    ].forEach(([label, value]) => {
+      metaChips.push('<span class="meta-chip"><span class="meta-chip-label">' +
+        escapeHtml(label) + '：</span>' + escapeHtml(value) + '</span>');
+    });
 
     // Safety Callouts
     const callouts = [];

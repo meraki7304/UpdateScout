@@ -1506,7 +1506,9 @@ class MainWindow:
             self.detail_info_var.set("选择任意软件查看更新日志与操作建议")
             return
 
-        info_parts = [item.name, format_version_cell(item), format_source_cell(item)]
+        facts = item.display_facts()
+        info_parts = [item.name, format_version_cell(item), f"类型：{facts['type']}",
+                      f"发布者：{facts['publisher']}", f"更新来源：{facts['update_source']}"]
         self.detail_info_var.set(" · ".join(p for p in info_parts if p))
 
         if item.upgrade_command:

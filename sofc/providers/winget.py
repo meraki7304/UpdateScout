@@ -6,6 +6,7 @@ Zero third-party dependencies — built strictly on the Python standard library
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import ctypes
 from dataclasses import dataclass
@@ -514,6 +515,26 @@ _SHOW_SCOPE_RE = re.compile(
 _TOP_LEVEL_FIELD_RE = re.compile(
     r"^[A-Za-z\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff /_-]{0,42}\s*[:：]"
 )
+
+
+def _github_installer_repo(info: WinGetShowInfo) -> str:
+    """Use a direct Windows installer in the same GitHub Releases repo as evidence."""
+    try:
+        url = urllib.parse.urlsplit(info.installer_url)
+    except ValueError:
+        return ""
+    parts = url.path.split("/")
+    if (
+        url.scheme.lower() == "https"
+        and url.netloc.lower() == "github.com"
+        and len(parts) >= 7
+        and parts[3:5] == ["releases", "download"]
+        and parts[-1].lower().endswith((".exe", ".msi", ".msix", ".msixbundle"))
+    ):
+        repo = extract_github_repo(info.installer_url)
+        if repo and repo.casefold() == info.github_repo.casefold():
+            return repo
+    return ""
 
 
 def parse_show_output(text: str) -> WinGetShowInfo:
@@ -1549,12 +1570,14 @@ class WinGetProvider:
         storage: AppStorage,
         token: CancellationToken | None,
         mem_cache: dict[str, WinGetShowInfo],
+        *,
+        timeout: int | None = None,
     ) -> WinGetShowInfo:
         low_id = pkg_id.lower()
         if low_id in mem_cache:
             return mem_cache[low_id]
 
-        cache_key = f"winget_show:{low_id}"
+        cache_key = f"winget_show_catalogue:{low_id}"
         cached = storage.get_http_cache(cache_key, allow_expired=False)
         if cached is not None and cached.notes:
             try:
@@ -1579,12 +1602,13 @@ class WinGetProvider:
 
         try:
             rc, stdout_text, _ = self._run_winget(
-                ["show", "--id", pkg_id, "--exact", "--accept-source-agreements"],
-                timeout=self.show_timeout,
+                ["show", "--id", pkg_id, "--exact", "--source", "winget",
+                 "--accept-source-agreements", "--disable-interactivity"],
+                timeout=self.show_timeout if timeout is None else timeout,
                 token=token,
             )
             info = parse_show_output(stdout_text) if stdout_text else WinGetShowInfo()
-            if rc == 0 and (info.publisher or info.homepage or info.installer_url or info.release_notes):
+            if rc == 0 and (info.publisher or info.homepage or info.installer_url or info.release_notes or info.github_repo):
                 payload = json.dumps(
                     {
                         "publisher": info.publisher,
@@ -1987,6 +2011,8 @@ class WinGetProvider:
                             release_url = show_info.release_notes_url
                         if show_info.github_repo:
                             github_repo = show_info.github_repo
+                            if direct_repo := _github_installer_repo(show_info):
+                                metadata["github_manifest_installer_repo"] = direct_repo
 
                         if local_ver and not is_unknown_version(local_ver):
                             installed = local_ver
@@ -2069,6 +2095,8 @@ class WinGetProvider:
                                     release_url = show_info_b3.release_notes_url
                                 if show_info_b3.github_repo:
                                     github_repo = show_info_b3.github_repo
+                                    if direct_repo := _github_installer_repo(show_info_b3):
+                                        metadata["github_manifest_installer_repo"] = direct_repo
                             status = PackageStatus.UPDATABLE
                             major = is_major_upgrade(installed, available)
                             action_kind = ActionKind.WINGET_UPGRADE
@@ -2216,6 +2244,44 @@ class WinGetProvider:
             done=True,
         )
         return items, warnings
+
+    def populate_github_metadata(
+        self, items: list[PackageItem], storage: AppStorage,
+        token: CancellationToken | None = None,
+    ) -> None:
+        """Look up exact WinGet catalogue IDs even if WinGet found no upgrade."""
+        groups: dict[str, list[PackageItem]] = {}
+        for item in items:
+            if (
+                item.provider.lower() == "winget"
+                and item.source.lower() == "winget"
+                and item.action_kind in (ActionKind.READ_ONLY, ActionKind.WINGET_UPGRADE)
+                and item.status in (PackageStatus.UP_TO_DATE, PackageStatus.UPDATABLE, PackageStatus.IGNORED)
+                and not (item.is_noise or item.is_pinned or item.is_mismatch_blocked)
+                and not is_unknown_version(item.installed)
+                and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", item.id)
+            ):
+                groups.setdefault(item.id.casefold(), []).append(item)
+        if not groups:
+            return
+
+        def read_group(group: list[PackageItem]) -> WinGetShowInfo:
+            if token is not None:
+                token.raise_if_cancelled("GitHub 仓库识别已取消")
+            return self._get_show_info_cached(group[0].id, storage, token, {}, timeout=15)
+
+        with ThreadPoolExecutor(max_workers=min(4, len(groups))) as pool:
+            for group, info in zip(groups.values(), pool.map(read_group, groups.values())):
+                if not info.github_repo:
+                    continue
+                for item in group:
+                    local = str(item.metadata.get("local_publisher") or item.publisher or "")
+                    # Never use a catalogue link when local publisher evidence contradicts it.
+                    if publishers_conflict(local, info.publisher):
+                        continue
+                    item.github_repo = info.github_repo
+                    if direct_repo := _github_installer_repo(info):
+                        item.metadata["github_manifest_installer_repo"] = direct_repo
 
     def fetch_release_notes(
         self,

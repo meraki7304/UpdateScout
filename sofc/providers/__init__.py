@@ -662,6 +662,20 @@ class ScanEngine:
         if gh_enricher is not None:
             emit("github", "正在通过 GitHub 零配额通道校验上游版本…", items_found=len(merged))
             try:
+                discover = getattr(gh_enricher, "discover_repo", None)
+                populate = getattr(self._winget, "populate_github_metadata", None)
+                if callable(discover) and callable(populate):
+                    unresolved = [
+                        item for item in merged
+                        if item.provider.lower() == "winget"
+                        and item.source.lower() == "winget"
+                        and not item.is_mismatch_blocked
+                        and not discover(item, self.storage, watch=watch)
+                    ]
+                    if unresolved:
+                        emit("github", "正在从 WinGet 官方软件包清单识别 GitHub 仓库…",
+                             items_found=len(unresolved))
+                        populate(unresolved, self.storage, token=token)
                 gh_warnings = gh_enricher.enrich_items(
                     merged,
                     watch,

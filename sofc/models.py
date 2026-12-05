@@ -9,6 +9,7 @@ import re
 import threading
 import time
 from typing import Any, Iterator, Mapping
+from urllib.parse import urlsplit
 
 
 class Category(str, Enum):
@@ -314,12 +315,55 @@ class PackageItem:
             "github_asset_name": self.github_asset_name,
         }
 
+    def display_facts(self) -> dict[str, str]:
+        """Independent presentation labels; publisher is not a component classifier."""
+        component = self.is_noise or self.category == Category.SYSTEM
+        method = self.preferred_method
+        source = "未知"
+        if self.is_mismatch_blocked:
+            source = "已拦截"
+        elif component:
+            source = "仅查看"
+        elif self.action_kind == ActionKind.OPEN_STORE:
+            source = "微软商店"
+        elif self.action_kind == ActionKind.SELF_MANAGED:
+            source = "应用内更新"
+        elif self.action_kind == ActionKind.OWNER_COMMAND and method != UpdateMethod.GITHUB_ASSET.value:
+            source = f"工具链（{self.owner}）" if self.owner else "工具链"
+        elif method == UpdateMethod.GITHUB_ASSET.value and self.github_repo:
+            source = "GitHub"
+        elif (
+            method in (UpdateMethod.SILENT.value, UpdateMethod.INTERACTIVE.value)
+            and self.provider.casefold() == self.source.casefold() == "winget"
+            and self.id and not self.id.upper().startswith(("ARP" + chr(92), "MSIX" + chr(92)))
+        ):
+            source = "WinGet"
+        elif self.github_repo and (self.via_github or self.metadata.get("github_tag")):
+            source = "GitHub"
+        elif self.provider.casefold() == self.source.casefold() == "winget":
+            source = "WinGet"
+        elif self.source.casefold() == "msstore":
+            source = "微软商店"
+        elif self.release_url:
+            try:
+                release = urlsplit(self.release_url)
+                if release.scheme in ("https", "http") and release.hostname:
+                    source = "GitHub" if release.hostname in ("github.com", "www.github.com") else "发布页"
+            except ValueError:
+                pass
+        return {
+            "type": "系统组件" if component else "普通应用",
+            "publisher": self.publisher.strip() or "未知",
+            "update_source": source,
+        }
+
     def to_ui_dict(self) -> dict[str, Any]:
         """Serialize to a dict enriched with computed UI capability flags."""
         payload = self.to_dict()
         payload["updatable"] = self.updatable
         payload["selectable"] = self.selectable
         payload["auto_selectable"] = self.auto_selectable
+        payload["display_facts"] = self.display_facts()
         return payload
 
     @classmethod

@@ -1429,6 +1429,10 @@ body.is-resizing * {
   font-size: 11px;
 }
 
+.meta-chip-label {
+  color: var(--text-muted);
+}
+
 .meta-chip.copyable {
   cursor: pointer;
   transition: background 100ms ease, color 100ms ease;

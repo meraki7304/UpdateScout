@@ -319,6 +319,58 @@ class TestAtomAndRestReleaseNotes(unittest.TestCase):
 
 
 class TestGitHubEnricher(unittest.TestCase):
+    def test_explicit_mapping_prefers_github_at_equal_or_later_winget_version(self) -> None:
+        from sofc.cache import AppSettings
+        from sofc.providers import ScanEngine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with AppStorage(base_dir=Path(tmp), data_dir=Path(tmp)) as storage:
+                # Like ARP/WinGet, some inputs normalize identifier casing differently.
+                watch = WatchConfig(repo_map={"winget:ClashVergeRev.ClashVergeRev": "clash-verge-rev/clash-verge-rev"})
+                enricher = GitHubEnricher()
+                tag = "v2.5.10"
+                url = f"https://github.com/clash-verge-rev/clash-verge-rev/releases/tag/{tag}"
+                for winget_version in ("2.5.10", "2.5.11"):
+                    with self.subTest(winget_version=winget_version):
+                        item = PackageItem(key="", provider="winget", id="clashvergerev.clashvergerev",
+                            name="Clash Verge", installed="2.5.0", available=winget_version,
+                            source="winget", action_kind=ActionKind.WINGET_UPGRADE, status=PackageStatus.UPDATABLE)
+                        with mock.patch("sofc.providers.github.probe_latest_tag_302", return_value=(tag, url)):
+                            enricher.enrich_items([item], watch, storage)
+                        ScanEngine(storage).resolve_update_methods([item], settings=AppSettings())
+                        self.assertEqual(item.available, tag)
+                        self.assertEqual(item.release_url, url)
+                        self.assertTrue(item.metadata["github_preferred"])
+                        self.assertEqual(item.metadata["winget_available"], winget_version)
+                        self.assertEqual(item.preferred_method, "github_asset")
+                        self.assertIn("silent", item.supported_methods)
+
+    def test_bound_github_download_does_not_fall_back_to_winget(self) -> None:
+        from sofc.actions import _resolve_download_source
+
+        item = PackageItem(key="", provider="winget", id="ClashVergeRev.ClashVergeRev",
+            name="Clash Verge", installed="2.5.0", available="v2.5.10",
+            source="winget", action_kind=ActionKind.OPEN_RELEASE,
+            github_repo="clash-verge-rev/clash-verge-rev", via_github=True,
+            metadata={"github_preferred": True})
+        gh_asset = GitHubAsset(name="Clash.Verge_x64-setup.exe",
+            download_url="https://github.com/clash-verge-rev/clash-verge-rev/releases/download/v2.5.10/setup.exe")
+        with mock.patch("sofc.actions._default_installer_resolver") as winget:
+            result = _resolve_download_source(item, github_asset_resolver=lambda item, token: (gh_asset, ""))
+            self.assertEqual(result["source"], "github")
+            self.assertEqual(result["url"], gh_asset.download_url)
+            no_asset = _resolve_download_source(item, github_asset_resolver=lambda item, token: (None, "no asset"))
+            self.assertEqual(no_asset["url"], "")
+            self.assertEqual(no_asset["error"], "no asset")
+            winget.assert_not_called()
+
+    def test_similar_name_alone_does_not_guess_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with AppStorage(base_dir=Path(tmp), data_dir=Path(tmp)) as storage:
+                item = PackageItem(key="", provider="winget", id="Unrelated.Clash", name="Clash Verge",
+                    installed="1.0", available="2.0", source="winget")
+                self.assertEqual(GitHubEnricher().discover_repo(item, storage), "")
+
     def test_discover_repo_priority_order(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             storage = AppStorage(base_dir=Path(tmp), data_dir=Path(tmp))
@@ -370,7 +422,6 @@ class TestGitHubEnricher(unittest.TestCase):
                         "winget:ClashVergeRev.ClashVergeRev": "clash-verge-rev/clash-verge-rev",
                         "winget:OtherVendor.Magpie": "Blinue/Magpie",
                         "winget:Vendor.UnknownApp": "acme/unknown-app",
-                        "winget:Acme.Covered": "acme/covered",
                     }
                 )
                 blocked = PackageItem(
@@ -422,6 +473,7 @@ class TestGitHubEnricher(unittest.TestCase):
                     id="Acme.Covered",
                     name="Covered",
                     installed="1.0.0",
+                    metadata={"homepage": "https://github.com/acme/covered"},
                     available="1.2.0",
                     source="winget",
                     status=PackageStatus.UPDATABLE,

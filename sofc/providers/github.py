@@ -1598,6 +1598,22 @@ class GitHubEnricher:
             return self._explicit_token
         return detect_github_token()
 
+    @staticmethod
+    def _match_watch_repo(item: PackageItem, watch: WatchConfig) -> str:
+        repo_map = {key.casefold(): value for key, value in watch.repo_map.items()}
+        for key in (f"{item.provider}:{item.id}", f"winget:{item.id}", item.key, item.id):
+            if key:
+                repo = _normalize_repo_spec(repo_map.get(key.casefold(), ""))
+                if repo:
+                    return repo
+        name = (item.name or "").casefold()
+        for key, value in repo_map.items():
+            if key.startswith("name:") and (needle := key[5:].strip()) and needle in name:
+                repo = _normalize_repo_spec(value)
+                if repo:
+                    return repo
+        return ""
+
     def discover_repo(
         self,
         item: PackageItem,
@@ -1616,30 +1632,9 @@ class GitHubEnricher:
              `installer_url`, `url_info_about`)
         """
         cfg = watch if watch is not None else storage.load_watch_config()
-        repo_map = cfg.repo_map if cfg is not None else {}
-
-        # 1. Explicit watch rules (exact key first, then case-insensitive name: match)
-        candidate_keys = [
-            f"{item.provider}:{item.id}",
-            f"winget:{item.id}",
-            item.key,
-            item.id,
-        ]
-        for key in candidate_keys:
-            if key and key in repo_map:
-                norm = _normalize_repo_spec(repo_map[key])
-                if norm:
-                    return norm
-
-        name_lower = (item.name or "").lower()
-        if name_lower:
-            for key, raw_repo in repo_map.items():
-                if key.startswith("name:"):
-                    needle = key[5:].strip().lower()
-                    if needle and needle in name_lower:
-                        norm = _normalize_repo_spec(raw_repo)
-                        if norm:
-                            return norm
+        # 1. Explicit watch rules, with package identifiers matched case-insensitively.
+        if cfg is not None and (repo := self._match_watch_repo(item, cfg)):
+            return repo
 
         # 2. Persistent discovered_repos cache (positive hits)
         cached_repo: str | None = None
@@ -1708,6 +1703,7 @@ class GitHubEnricher:
 
         repo_groups: dict[str, tuple[str, list[PackageItem]]] = {}
         for item in items:
+            item.metadata.pop("github_preferred", None)
             if item.is_mismatch_blocked:
                 continue
             if is_unknown_version(item.installed):
@@ -1869,7 +1865,19 @@ class GitHubEnricher:
                         and item.action_kind in (ActionKind.WINGET_UPGRADE, ActionKind.OWNER_COMMAND)
                     )
 
-                    if source_covers:
+                    # A user binding, or the catalogue's direct GitHub installer,
+                    # is stronger evidence than a link found in general metadata.
+                    direct_manifest_repo = str(item.metadata.get("github_manifest_installer_repo") or "")
+                    prefer_bound_github = (
+                        item.provider.casefold() == "winget"
+                        and not (item.is_pinned or item.is_noise)
+                        and item.action_kind in (ActionKind.WINGET_UPGRADE, ActionKind.OPEN_RELEASE, ActionKind.READ_ONLY)
+                        and (
+                            self._match_watch_repo(item, watch).casefold() == low_repo
+                            or direct_manifest_repo.casefold() == low_repo
+                        )
+                    )
+                    if source_covers and not prefer_bound_github:
                         item.via_github = False
                         if release_url and not item.release_url:
                             item.release_url = release_url
@@ -1885,19 +1893,21 @@ class GitHubEnricher:
                         if item.status != PackageStatus.IGNORED:
                             item.status = PackageStatus.UPDATABLE
                         # Preserve specialized owners (OWNER_COMMAND / SELF_MANAGED / OPEN_STORE);
-                        # switch winget (when lagging) or read-only untracked apps to OPEN_RELEASE.
+                        # Switch normal desktop apps to the GitHub download/release actions.
                         if item.action_kind == ActionKind.WINGET_UPGRADE and existing_avail:
                             item.metadata["winget_available"] = existing_avail
+                        if prefer_bound_github:
+                            item.metadata["github_preferred"] = True
                         if item.action_kind in (
                             ActionKind.WINGET_UPGRADE,
                             ActionKind.READ_ONLY,
                             ActionKind.OPEN_RELEASE,
                         ):
                             item.action_kind = ActionKind.OPEN_RELEASE
-                            if item.source.lower() == "winget":
-                                item.status_detail = (
-                                    f"GitHub 上游已发布 {tag}（winget 源暂未同步）"
-                                )
+                            if prefer_bound_github:
+                                item.status_detail = f"GitHub 已发布新版 {tag}（优先使用 GitHub 发布源）"
+                            elif item.source.lower() == "winget":
+                                item.status_detail = f"GitHub 上游已发布 {tag}（WinGet 源暂未同步）"
                             else:
                                 item.status_detail = f"GitHub 已发布新版 {tag}"
                     changed = True
