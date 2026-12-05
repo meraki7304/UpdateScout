@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sofc-update-checker"
+version = "2.0.0"
+description = "Windows 本机软件更新检测器（WinGet、GitHub 零配额 Releases 与开发工具链统一更新，Edge WebView2 现代桌面端）"
+requires-python = ">=3.10"
+dependencies = [
+    "pywebview>=6.0",
+]
+
+[project.optional-dependencies]
+build = ["pyinstaller>=6.11"]
+
+[project.scripts]
+sofc = "update_checker:main"
+
+[project.gui-scripts]
+sofc-gui = "sofc.ui.web_app:main"
+
+[tool.setuptools]
+py-modules = ["update_checker"]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["sofc*"]
+
+[tool.setuptools.package-data]
+"sofc.ui" = ["web/*.html", "web/*.css", "web/*.js"]

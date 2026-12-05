@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>本机软件更新检测器</title>
+  <script>
+    (function () {
+      try {
+        var dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Topbar: Single-row minimalist Fluent / Linear header (52px) -->
+    <header class="topbar" role="banner">
+      <nav class="topbar-tabs" role="tablist" aria-label="软件状态筛选">
+        <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-tab="updatable">
+          <span class="tab-label">待更新</span>
+          <span class="tab-count" id="count-updatable">0</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="all">
+          <span class="tab-label">全部</span>
+          <span class="tab-count" id="count-all">0</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="review">
+          <span class="tab-label">待确认</span>
+          <span class="tab-count" id="count-review">0</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="ignored">
+          <span class="tab-label">已忽略</span>
+          <span class="tab-count" id="count-ignored">0</span>
+        </button>
+      </nav>
+
+      <div class="topbar-controls">
+        <div class="search-box" id="search-box">
+          <svg class="icon search-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <input
+            type="text"
+            id="search-input"
+            class="search-input"
+            placeholder="搜索软件、来源或 ID…"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="搜索软件"
+          />
+          <kbd class="search-kbd" id="search-kbd">Ctrl+F</kbd>
+          <button type="button" class="search-clear" id="search-clear" title="清除搜索" aria-label="清除搜索" hidden>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <button type="button" class="pill-select" id="btn-category" aria-haspopup="menu" aria-expanded="false" title="按软件分类筛选">
+          <span class="pill-select-prefix">分类</span>
+          <span class="pill-select-value" id="category-label">全部</span>
+          <svg class="icon icon-xs chevron" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </button>
+
+        <button type="button" class="pill-select pill-select-method" id="btn-global-method" aria-haspopup="menu" aria-expanded="false" title="全局默认更新方式">
+          <span class="pill-method-icon" id="global-method-icon" aria-hidden="true"></span>
+          <span class="pill-select-prefix">默认</span>
+          <span class="pill-select-value" id="global-method-label">智能推荐</span>
+          <svg class="icon icon-xs chevron" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-subtle" id="btn-scan" title="重新检测本机软件更新 (F5)">
+          <span class="btn-icon" id="btn-scan-icon" aria-hidden="true">
+            <svg class="icon" viewBox="0 0 24 24">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <path d="M21 3v6h-6" />
+            </svg>
+          </span>
+          <span id="btn-scan-label">重新检测</span>
+        </button>
+
+        <div class="split-btn" id="split-update">
+          <button type="button" class="btn btn-primary split-main" id="btn-update-primary" disabled>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3v12" />
+              <path d="m7 10 5 5 5-5" />
+              <path d="M5 20h14" />
+            </svg>
+            <span id="btn-update-label">一键更新 (0)</span>
+          </button>
+          <span class="split-divider" aria-hidden="true"></span>
+          <button type="button" class="btn btn-primary split-trigger" id="btn-more-menu" aria-haspopup="menu" aria-expanded="false" title="更多更新选项与设置" aria-label="更多更新选项与设置">
+            <svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Subtle dismissible warning bar (shown only on watch_error / scan warnings) -->
+    <div id="warning-banner" class="warning-banner" role="status" hidden>
+      <svg class="icon warning-banner-icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" />
+        <path d="M12 9v4" />
+        <path d="M12 17h.01" />
+      </svg>
+      <span id="warning-banner-text" class="warning-banner-text"></span>
+      <button type="button" class="icon-btn icon-btn-xs" id="warning-banner-close" title="忽略此提示" aria-label="关闭提示">
+        <svg class="icon icon-xs" viewBox="0 0 24 24">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+
+    <!-- Main Master-Detail Workspace -->
+    <main class="workspace" id="workspace">
+      <!-- Left Pane: Software List -->
+      <section class="list-pane" id="list-pane" aria-label="软件列表">
+        <div class="list-header" role="row">
+          <div class="col-check" role="columnheader">
+            <button type="button" class="checkbox-btn" id="select-all-btn" role="checkbox" aria-checked="false" title="全选可安全自动更新项（自动排除跨主版本与冲突项）" aria-label="全选可安全更新项">
+              <span class="checkbox-box" aria-hidden="true"></span>
+            </button>
+          </div>
+          <button type="button" class="col-head col-software sortable" data-sort="name" role="columnheader">
+            <span>软件</span>
+            <span class="sort-indicator" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="col-head col-version sortable" data-sort="status" role="columnheader">
+            <span>版本</span>
+            <span class="sort-indicator" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="col-head col-method sortable" data-sort="source" role="columnheader">
+            <span>更新方式</span>
+            <span class="sort-indicator" aria-hidden="true"></span>
+          </button>
+          <div class="col-head col-action" role="columnheader">
+            <span>操作</span>
+          </div>
+        </div>
+
+        <div class="list-scroll" id="list-scroll" tabindex="0" role="grid" aria-label="软件列表项">
+          <div class="list-body" id="list-body"></div>
+          <div class="list-empty" id="list-empty" hidden></div>
+        </div>
+      </section>
+
+      <!-- Invisible 5px Draggable Splitter -->
+      <div class="splitter" id="pane-splitter" role="separator" aria-orientation="vertical" aria-label="调整左右面板宽度" title="拖动调整宽度，双击重置"></div>
+
+      <!-- Right Pane: Inspector & Release Notes -->
+      <aside class="inspector-pane" id="inspector-pane" aria-label="软件详情与更新日志">
+        <div class="inspector-scroll" id="inspector-content"></div>
+      </aside>
+    </main>
+
+    <!-- Collapsible Execution Log Drawer -->
+    <section class="log-drawer" id="log-drawer" aria-label="执行日志" aria-hidden="true">
+      <div class="log-drawer-header">
+        <div class="log-drawer-title">
+          <span class="log-status-dot" id="log-status-dot" aria-hidden="true"></span>
+          <span>执行日志</span>
+          <span class="log-count-badge" id="log-count-badge">0</span>
+        </div>
+        <div class="log-drawer-actions">
+          <button type="button" class="btn-ghost-xs" id="btn-log-copy" title="复制全部日志">
+            <svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true">
+              <rect width="14" height="14" x="8" y="8" rx="2" />
+              <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+            </svg>
+            <span>复制</span>
+          </button>
+          <button type="button" class="btn-ghost-xs" id="btn-log-clear" title="清空日志">
+            <svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 6h18" />
+              <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+            </svg>
+            <span>清空</span>
+          </button>
+          <button type="button" class="btn-ghost-xs" id="btn-log-close" title="收起日志抽屉">
+            <svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+            <span>收起</span>
+          </button>
+        </div>
+      </div>
+      <div class="log-body" id="log-body" role="log" aria-live="polite">
+        <div class="log-empty">暂无执行记录。点击「一键更新」或单行操作后将在此实时显示进度。</div>
+      </div>
+    </section>
+
+    <!-- Bottom Slim Statusbar (32px) -->
+    <footer class="statusbar" role="contentinfo">
+      <div class="statusbar-left">
+        <span class="status-summary" id="status-summary">正在初始化…</span>
+        <div class="progress-wrap" id="progress-wrap" hidden>
+          <div class="progress-track" id="progress-track">
+            <div class="progress-fill" id="progress-fill"></div>
+          </div>
+          <span class="progress-label" id="progress-label"></span>
+        </div>
+      </div>
+      <div class="statusbar-right">
+        <button type="button" class="log-toggle-pill" id="btn-log-toggle" aria-expanded="false" aria-controls="log-drawer">
+          <span class="pulse-dot" id="status-pulse-dot" aria-hidden="true"></span>
+          <svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true">
+            <polyline points="4 17 10 11 4 5" />
+            <line x1="12" x2="20" y1="19" y2="19" />
+          </svg>
+          <span>执行日志</span>
+          <span class="log-toggle-unread" id="log-unread-badge" hidden>0</span>
+        </button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Reusable Floating Popover & Context Menu Layer -->
+  <div id="popover-layer" class="popover-layer" hidden></div>
+
+  <!-- Modal 1: Download & Install Manager -->
+  <div id="modal-downloads" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="dl-modal-title" hidden>
+    <div class="modal-card modal-card-lg">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title" id="dl-modal-title">安装包下载与安装管理</h2>
+          <p class="modal-subtitle" id="dl-modal-subtitle"></p>
+        </div>
+        <button type="button" class="icon-btn modal-close" data-close-modal="modal-downloads" aria-label="关闭">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+        </button>
+      </div>
+      <div class="modal-body dl-list" id="dl-modal-list"></div>
+      <div class="modal-footer modal-footer-stacked">
+        <p class="modal-hint" id="dl-modal-hint">提示：点击「顺序全部安装」可逐个启动安装器，避免 UAC 并发冲突与 MSI 1618 错误。</p>
+        <div class="modal-footer-actions">
+          <div class="modal-footer-left">
+            <button type="button" class="btn btn-primary" id="btn-dl-install-all">顺序全部安装</button>
+            <button type="button" class="btn btn-subtle" id="btn-dl-cleanup">清理已安装包</button>
+            <button type="button" class="btn btn-subtle" id="btn-dl-open-dir">打开下载目录</button>
+          </div>
+          <div class="modal-footer-right">
+            <button type="button" class="btn btn-subtle" id="btn-dl-rescan">安装后重新检测</button>
+            <button type="button" class="btn btn-subtle" data-close-modal="modal-downloads">关闭</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 2: Bind GitHub Repository -->
+  <div id="modal-bind-github" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="bind-modal-title" hidden>
+    <div class="modal-card modal-card-sm">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title" id="bind-modal-title">关联 GitHub 仓库</h2>
+          <p class="modal-subtitle" id="bind-modal-subtitle"></p>
+        </div>
+        <button type="button" class="icon-btn modal-close" data-close-modal="modal-bind-github" aria-label="关闭">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+        </button>
+      </div>
+      <form id="form-bind-github" class="modal-form" novalidate>
+        <div class="modal-body">
+          <label class="form-label" for="bind-repo-input">GitHub 仓库（支持 <code>owner/repo</code> 或完整链接）</label>
+          <input
+            type="text"
+            id="bind-repo-input"
+            class="text-input"
+            placeholder="例如：clash-verge-rev/clash-verge-rev"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <p class="form-feedback" id="bind-repo-feedback"></p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-subtle" data-close-modal="modal-bind-github">取消</button>
+          <button type="submit" class="btn btn-primary" id="btn-bind-submit">保存关联</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 3: Add Portable / Standalone Watch -->
+  <div id="modal-standalone" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="standalone-modal-title" hidden>
+    <div class="modal-card modal-card-md">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title" id="standalone-modal-title">添加便携软件监控</h2>
+          <p class="modal-subtitle">监控未通过包管理器安装的绿色软件或独立 .exe，并对接 GitHub Releases</p>
+        </div>
+        <button type="button" class="icon-btn modal-close" data-close-modal="modal-standalone" aria-label="关闭">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+        </button>
+      </div>
+      <form id="form-standalone" class="modal-form" novalidate>
+        <div class="modal-body form-stack">
+          <div class="form-field">
+            <label class="form-label" for="sw-exe-input">可执行文件路径（.exe）</label>
+            <div class="input-with-btn">
+              <input
+                type="text"
+                id="sw-exe-input"
+                class="text-input mono"
+                placeholder="C:\Tools\App\app.exe"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button type="button" class="btn btn-subtle" id="btn-pick-exe">浏览 .exe</button>
+            </div>
+            <p class="form-meta" id="sw-pe-info" hidden></p>
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="sw-name-input">软件名称</label>
+            <input
+              type="text"
+              id="sw-name-input"
+              class="text-input"
+              placeholder="例如：Magpie 或 Clash Verge"
+              autocomplete="off"
+            />
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="sw-repo-input">GitHub 仓库（<code>owner/repo</code> 或完整 URL）</label>
+            <input
+              type="text"
+              id="sw-repo-input"
+              class="text-input"
+              placeholder="例如：Blinue/Magpie"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <p class="form-feedback" id="sw-repo-feedback"></p>
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="sw-cmd-input">版本检测命令（可选，无法读取 PE 版本时填写）</label>
+            <input
+              type="text"
+              id="sw-cmd-input"
+              class="text-input mono"
+              placeholder="例如：--version"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+          <p class="form-feedback is-error" id="sw-form-error" hidden></p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-subtle" data-close-modal="modal-standalone">取消</button>
+          <button type="submit" class="btn btn-primary" id="btn-standalone-submit">添加并保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Notification Stack -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
