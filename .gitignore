@@ -19,3 +19,6 @@ dist/
 *.sqlite*
 Thumbs.db
 .DS_Store
+# Local runtime state in portable mode
+/settings.json
+/portable.flag
