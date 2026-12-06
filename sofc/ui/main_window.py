@@ -45,7 +45,7 @@ from sofc.ui.theme import (
     enable_dpi_awareness,
 )
 
-APP_TITLE = "本机软件更新检测器"
+APP_TITLE = "UpdateScout · 软件更新检查"
 
 FILTER_UPDATABLE = "updatable"
 FILTER_ALL = "all"

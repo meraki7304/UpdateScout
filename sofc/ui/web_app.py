@@ -48,7 +48,7 @@ from sofc.ui.theme import (
     get_work_area,
 )
 
-APP_TITLE = "本机软件更新检测器"
+APP_TITLE = "UpdateScout · 软件更新检查"
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 INDEX_HTML = WEB_DIR / "index.html"
