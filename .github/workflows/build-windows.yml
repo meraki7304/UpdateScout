@@ -32,10 +32,10 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Package EXE
-        run: >
-          python -m PyInstaller --onefile --windowed --noconfirm
-          --name UpdateChecker --distpath dist --workpath build/pyinstaller
-          --specpath build --add-data "sofc/ui/web:sofc/ui/web" update_checker.py
+        shell: pwsh
+        run: |
+          $webDir = (Resolve-Path -LiteralPath 'sofc/ui/web').Path
+          python -m PyInstaller --onefile --windowed --noconfirm --name UpdateChecker --distpath dist --workpath build/pyinstaller --specpath build --add-data "$($webDir):sofc/ui/web" update_checker.py
       - name: Verify x64 executable and write checksum
         shell: pwsh
         run: |
