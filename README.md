@@ -4,4 +4,4 @@
 
 ## 下载
 
-从 [GitHub Releases](https://github.com/meraki7304/sofc/releases/latest) 下载 Windows x64 版。已发布的可执行文件仍沿用 `UpdateChecker` 文件名。
+从 [GitHub Releases](https://github.com/meraki7304/winapp-update-checker/releases/latest) 下载 Windows x64 版。已发布的可执行文件仍沿用 `UpdateChecker` 文件名。
