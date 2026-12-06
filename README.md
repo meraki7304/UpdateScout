@@ -4,4 +4,8 @@
 
 ## 下载
 
-从 [GitHub Releases](https://github.com/meraki7304/winapp-update-checker/releases/latest) 下载 Windows x64 版。已发布的可执行文件仍沿用 `UpdateChecker` 文件名。
+从 [GitHub Releases](https://github.com/meraki7304/winapp-updates/releases/latest) 下载 Windows x64 版。已发布的可执行文件仍沿用 `UpdateChecker` 文件名。
+
+## 用 GitHub Actions 打包
+
+在仓库的 **Actions → Build Windows EXE → Run workflow** 中选择 `main` 并启动。成功后，在该次运行的 **Artifacts** 下载 `UpdateChecker-windows-x64`，解压得到 EXE 和 SHA-256 校验文件。产物保留 14 天，不会自动覆盖正式 Release。
