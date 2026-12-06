@@ -28,6 +28,7 @@ from sofc.versioning import (
     extract_minor,
     is_major_upgrade,
     is_unknown_version,
+    matches_concrete_version,
 )
 
 
@@ -670,7 +671,10 @@ class ScanEngine:
                         if item.provider.lower() == "winget"
                         and item.source.lower() == "winget"
                         and not item.is_mismatch_blocked
-                        and not discover(item, self.storage, watch=watch)
+                        and (
+                            not discover(item, self.storage, watch=watch)
+                            or not item.metadata.get("github_manifest_installer_repo")
+                        )
                     ]
                     if unresolved:
                         emit("github", "正在从 WinGet 官方软件包清单识别 GitHub 仓库…",

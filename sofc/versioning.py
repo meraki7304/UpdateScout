@@ -292,6 +292,13 @@ def is_unknown_version(v: str) -> bool:
     return parse_version(v) is None
 
 
+def matches_concrete_version(candidate: str, target: str) -> bool:
+    """Match version labels across catalogues without dropping variant suffixes."""
+    a = clean_version(candidate)
+    b = clean_version(target)
+    return bool(a and b and a.casefold() == b.casefold())
+
+
 def compare_versions(a: str, b: str) -> int | None:
     """Compare two version strings.
 

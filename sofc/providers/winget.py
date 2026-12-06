@@ -37,11 +37,12 @@ from sofc.models import (
     ScanProgress,
     make_package_key,
 )
-from sofc.providers.github import extract_github_repo
+from sofc.providers.github import _normalize_arch, extract_github_repo
 from sofc.versioning import (
     compare_versions,
     is_major_upgrade,
     is_unknown_version,
+    matches_concrete_version,
     parse_version,
 )
 
@@ -469,6 +470,8 @@ class WinGetShowInfo:
     installer_type: str = ""
     scope: str = ""
     github_repo: str = ""
+    version: str = ""
+    architecture: str = ""
 
 
 _SHOW_PUBLISHER_RE = re.compile(
@@ -616,6 +619,16 @@ def parse_show_output(text: str) -> WinGetShowInfo:
         if m:
             if not info.package_url:
                 info.package_url = m.group(1).strip()
+            continue
+
+        m = re.match(r"^(?:Version|版本)\s*[:：]\s*(\S+)", stripped, re.IGNORECASE)
+        if m and not info.version:
+            info.version = m.group(1)
+            continue
+
+        m = re.match(r"^(?:Architecture|体系结构|架构|架構)\s*[:：]\s*(\S+)", stripped, re.IGNORECASE)
+        if m and not info.architecture:
+            info.architecture = m.group(1).lower()
             continue
 
         m = _SHOW_INSTALLER_URL_RE.match(stripped)
@@ -1925,6 +1938,14 @@ class WinGetProvider:
                     metadata["uninstall_string"] = arp.uninstall_string
                 if arp.key_name:
                     metadata["arp_key"] = arp.key_name
+                scope, _, view = arp.scope_prefix.lower().partition("\\")
+                if scope in {"user", "machine"}:
+                    metadata["installed_scope"] = scope
+                # The 64-bit registry view can also contain ARM64 apps.
+                if view == "x86":
+                    metadata["installed_architecture"] = "x86"
+                if arp.uninstall_string.lstrip().casefold().startswith(("msiexec ", "msiexec.exe ")):
+                    metadata["installed_installer_type"] = "msi"
 
             is_pinned = low_id in pinned_ids
             is_sbs = id_counts.get(low_id, 0) > 1
@@ -2028,10 +2049,12 @@ class WinGetProvider:
                                     "--id",
                                     row.id,
                                     "--exact",
+                                    "--source", "winget",
+                                    "--version", available,
                                     "--accept-package-agreements",
                                     "--accept-source-agreements",
                                 ]
-                                upgrade_hint = f"winget upgrade --id {row.id} --exact"
+                                upgrade_hint = f"winget upgrade --id {row.id} --exact --source winget --version {available}"
                                 status_detail = "已通过本地版本与发布者校验，可安全更新"
                             elif cmp_v is not None and cmp_v >= 0:
                                 status = PackageStatus.UP_TO_DATE
@@ -2106,10 +2129,12 @@ class WinGetProvider:
                                 "--id",
                                 row.id,
                                 "--exact",
+                                "--source", "winget",
+                                "--version", available,
                                 "--accept-package-agreements",
                                 "--accept-source-agreements",
                             ]
-                            upgrade_hint = f"winget upgrade --id {row.id} --exact"
+                            upgrade_hint = f"winget upgrade --id {row.id} --exact --source winget --version {available}"
                     else:
                         available = ""
                         status = PackageStatus.UP_TO_DATE
@@ -2350,6 +2375,9 @@ class WinGetProvider:
         self,
         item: PackageItem,
         token: CancellationToken | None = None,
+        *,
+        target_version: str = "",
+        architecture: str = "",
     ) -> dict[str, Any]:
         """Query official installer URL, SHA256, type, and scope from `winget show`.
 
@@ -2393,12 +2421,36 @@ class WinGetProvider:
                 "scope": "",
             }
 
-        rc, stdout_text, _ = self._run_winget(
-            ["show", "--id", item.id, "--exact", "--accept-source-agreements"],
-            timeout=self.show_timeout,
-            token=token,
+        version = (target_version or item.available or "").strip()
+        if (
+            item.provider.casefold() != "winget"
+            or item.source.casefold() != "winget"
+            or compare_versions(item.installed, version) != -1
+        ):
+            return {"url": "", "error": "没有与当前更新目标一致的 WinGet 安装包，请重新扫描"}
+
+        scope = str(item.metadata.get("installed_scope") or "").lower()
+        target_arch = _normalize_arch(
+            architecture or str(item.metadata.get("installed_architecture") or "")
         )
+        installer_kind = str(item.metadata.get("installed_installer_type") or "").lower()
+        args = ["show", "--id", item.id, "--exact", "--source", "winget",
+                "--version", version, "--architecture", target_arch, "--accept-source-agreements"]
+        if scope in {"user", "machine"}:
+            args.extend(["--scope", scope])
+        if installer_kind:
+            args.extend(["--installer-type", installer_kind])
+        rc, stdout_text, _ = self._run_winget(args, timeout=self.show_timeout, token=token)
         info = parse_show_output(stdout_text) if (rc == 0 and stdout_text) else WinGetShowInfo()
+        if (
+            not info.installer_url
+            or (info.version and not matches_concrete_version(info.version, version))
+            or (scope and info.scope and scope != info.scope.casefold())
+            or (info.architecture and info.architecture not in {target_arch, "neutral"})
+            or (installer_kind and info.installer_type and installer_kind != info.installer_type.casefold())
+            or publishers_conflict(item.publisher, info.publisher)
+        ):
+            return {"url": "", "error": "WinGet 未提供与所选版本及安装范围一致的安装包，请重新扫描"}
 
         inst_type = info.installer_type.strip().lower()
         url_path = (
@@ -2420,5 +2472,7 @@ class WinGetProvider:
             "installer_type": info.installer_type,
             "is_store": is_store,
             "is_portable": is_portable,
-            "scope": info.scope,
+            "scope": info.scope or scope,
+            "version": info.version or version,
+            "architecture": info.architecture or target_arch,
         }

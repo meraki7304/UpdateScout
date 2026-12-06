@@ -741,6 +741,7 @@ class TestActions(unittest.TestCase):
             name="FailApp",
             installed="1.0",
             available="1.1",
+            source="winget",
             status=PackageStatus.UPDATABLE,
             action_kind=ActionKind.WINGET_UPGRADE,
         )

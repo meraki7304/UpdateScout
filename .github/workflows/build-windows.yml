@@ -36,6 +36,21 @@ jobs:
         run: |
           $webDir = (Resolve-Path -LiteralPath 'sofc/ui/web').Path
           python -m PyInstaller --onefile --windowed --noconfirm --name UpdateChecker --distpath dist --workpath build/pyinstaller --specpath build --add-data "$($webDir):sofc/ui/web" update_checker.py
+      - name: Verify bundled web UI assets
+        shell: pwsh
+        run: |
+          @'
+          from PyInstaller.archive.readers import CArchiveReader
+          from pathlib import Path
+
+          archive = CArchiveReader("dist/UpdateChecker.exe")
+          entries = {name.replace(chr(92), "/"): name for name in archive.toc}
+          for filename in ("index.html", "app.js", "styles.css"):
+              path = "sofc/ui/web/" + filename
+              if path not in entries or archive.extract(entries[path]) != Path(path).read_bytes():
+                  raise SystemExit(f"Missing or mismatched bundled file: {path}")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify x64 executable and write checksum
         shell: pwsh
         run: |

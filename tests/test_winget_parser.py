@@ -694,6 +694,7 @@ class TestWinGetProviderScan(unittest.TestCase):
             id="Acme.ZipApp",
             name="ZipApp",
             installed="1.0",
+            available="2.0",
             source="winget",
         )
         show_zip = (

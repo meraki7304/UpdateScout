@@ -42,6 +42,7 @@ from sofc.versioning import (
     compare_versions,
     is_major_upgrade,
     is_unknown_version,
+    matches_concrete_version,
 )
 
 USER_AGENT = "SOFC-UpdateChecker/2.0"
@@ -1438,6 +1439,7 @@ def select_best_windows_asset(
     *,
     arch: str = "",
     prefer_portable: bool = False,
+    require_unique: bool = False,
 ) -> tuple[GitHubAsset | None, GitHubAsset | None]:
     """Select the best Windows installer/archive asset and its matching checksum asset.
 
@@ -1545,7 +1547,7 @@ def select_best_windows_asset(
 
         scored_candidates.append((score, -len(name), asset))
 
-    if not scored_candidates:
+    if not scored_candidates or (require_unique and len(scored_candidates) != 1):
         return None, None
 
     scored_candidates.sort(key=lambda t: (t[0], t[1]), reverse=True)
@@ -1625,8 +1627,8 @@ class GitHubEnricher:
 
         Lookup order:
           1. Watch rules (`winget:<id>`, `<provider>:<id>`, `<id>`, `<key>`, `name:<substr>`)
-          2. SQLite discovered_repos cache (`item.key` / `<provider>:<id>`)
-          3. `item.github_repo`
+          2. Current `item.github_repo`
+          3. SQLite discovered_repos cache (`item.key` / `<provider>:<id>`)
           4. `item.release_url`
           5. `item.metadata` (`homepage`, `package_url`, `release_notes_url`,
              `installer_url`, `url_info_about`)
@@ -1636,24 +1638,15 @@ class GitHubEnricher:
         if cfg is not None and (repo := self._match_watch_repo(item, cfg)):
             return repo
 
-        # 2. Persistent discovered_repos cache (positive hits)
-        cached_repo: str | None = None
-        for cache_key in (item.key, f"{item.provider}:{item.id}"):
-            if not cache_key:
-                continue
-            hit = storage.get_discovered_repo(cache_key)
-            if hit is not None:
-                norm = _normalize_repo_spec(hit)
-                if norm:
-                    return norm
-                if cached_repo is None:
-                    cached_repo = hit
-
-        # 3. Direct item.github_repo
+        # Fresh catalogue metadata takes precedence over a bare cached repo.
         if item.github_repo:
             norm = _normalize_repo_spec(item.github_repo)
             if norm:
                 storage.set_discovered_repo(item.key, norm)
+                return norm
+
+        for cache_key in (item.key, f"{item.provider}:{item.id}"):
+            if cache_key and (norm := _normalize_repo_spec(storage.get_discovered_repo(cache_key) or "")):
                 return norm
 
         # 4. item.release_url
@@ -2222,48 +2215,84 @@ class GitHubEnricher:
         if not repo:
             return None, "该软件尚未关联 GitHub 仓库"
 
+        shown = (item.available or "").strip()
+        if compare_versions(item.installed, shown) != -1:
+            return None, "无法确认所选版本比已安装版本更新，请重新扫描或手动查看发布页"
+
         meta_tag = str(item.metadata.get("github_tag") or "").strip()
         url_tag, _ = _extract_tag_from_release_url(item.release_url)
-        target_tag = meta_tag or url_tag or (item.available or "").strip()
-
+        target_tag = next(
+            (tag for tag in (meta_tag, url_tag) if matches_concrete_version(tag, shown)),
+            shown,
+        )
         assets, resolved_tag = fetch_release_assets(
-            repo,
-            storage,
-            target_tag=target_tag,
-            auth_token=self._get_auth_token(),
-            timeout=self.timeout,
+            repo, storage, target_tag=target_tag,
+            auth_token=self._get_auth_token(), timeout=self.timeout,
         )
         if not assets and target_tag:
             latest_assets, latest_tag = fetch_release_assets(
-                repo,
-                storage,
-                target_tag="",
-                auth_token=self._get_auth_token(),
-                timeout=self.timeout,
+                repo, storage, target_tag="",
+                auth_token=self._get_auth_token(), timeout=self.timeout,
             )
-            if latest_assets and (
-                not item.available or _tags_match(latest_tag, item.available) or _tags_match(latest_tag, target_tag)
-            ):
+            if latest_assets and matches_concrete_version(latest_tag, shown):
                 assets, resolved_tag = latest_assets, latest_tag
         if token is not None:
             token.raise_if_cancelled("解析 GitHub 安装包已取消")
+        if not assets or not matches_concrete_version(resolved_tag, shown):
+            return None, f"GitHub {repo} 未提供与所选版本 {shown} 一致的下载项；未自动切换版本"
 
-        if not assets:
-            return None, f"未在 GitHub 仓库 {repo} 的 Release 中找到可下载资产"
+        def asset_key(url: str) -> tuple[str, str] | None:
+            try:
+                parts = urllib.parse.urlsplit(url)
+            except ValueError:
+                return None
+            path = parts.path.strip("/").split("/")
+            if (
+                parts.scheme != "https" or parts.netloc.lower() != "github.com"
+                or parts.query or parts.fragment or len(path) != 6
+                or "/".join(path[:2]).casefold() != repo.casefold()
+                or path[2:4] != ["releases", "download"]
+                or not matches_concrete_version(urllib.parse.unquote(path[4]), shown)
+            ):
+                return None
+            return (urllib.parse.unquote(path[4]), urllib.parse.unquote(path[5]))
 
-        use_portable = bool(
-            prefer_portable
-            or item.provider == "portable"
-            or item.owner == "portable"
-        )
+        assets = [
+            asset for asset in assets
+            if asset_key(asset.download_url) and
+            (not asset.tag or matches_concrete_version(asset.tag, shown))
+        ]
+        use_portable = bool(prefer_portable or item.provider == "portable" or item.owner == "portable")
+        chosen_arch = _normalize_arch(arch or str(item.metadata.get("installed_architecture") or ""))
+        is_winget = item.provider.casefold() == item.source.casefold() == "winget"
+        manifest_hash = ""
+        candidate_assets = assets
+        if is_winget:
+            from sofc.providers.winget import WinGetProvider
+
+            winget_label = str(item.metadata.get("winget_available") or shown)
+            version = winget_label if matches_concrete_version(winget_label, shown) else shown
+            manifest = WinGetProvider().fetch_installer_info(
+                item, token=token, target_version=clean_version(version), architecture=chosen_arch,
+            )
+            key = asset_key(str(manifest.get("url") or ""))
+            matched = [asset for asset in assets if key and asset_key(asset.download_url) == key]
+            manifest_hash = str(manifest.get("sha256") or "").lower()
+            if len(matched) == 1 and re.fullmatch(r"[0-9a-f]{64}", manifest_hash):
+                exact = matched[0]
+                if exact.sha256 and exact.sha256.casefold() != manifest_hash:
+                    return None, "WinGet 与 GitHub 公布的安装包哈希不一致，未下载"
+                candidate_assets = [exact, *(a for a in assets if _is_checksum_asset_name(a.name))]
+            else:
+                manifest_hash = ""
+                if item.metadata.get("installed_scope") or item.metadata.get("installed_installer_type"):
+                    return None, "无法确认 GitHub 安装包与当前安装范围或类型一致，请在发布页手动选择"
         best_asset, checksum_asset = select_best_windows_asset(
-            assets,
-            arch=arch,
-            prefer_portable=use_portable,
+            candidate_assets, arch=chosen_arch, prefer_portable=use_portable,
+            require_unique=is_winget and not bool(manifest_hash),
         )
         if best_asset is None:
-            tag_label = resolved_tag or target_tag or "latest"
-            return None, f"GitHub {repo} ({tag_label}) 中未找到适用于当前 Windows 架构的安装包"
+            return None, f"GitHub {repo} ({resolved_tag}) 的 Windows 安装变体无法唯一确认，请在发布页选择"
 
         # Clone so we never mutate cached objects unexpectedly
         resolved = GitHubAsset(
@@ -2271,7 +2300,7 @@ class GitHubEnricher:
             download_url=best_asset.download_url,
             size=best_asset.size,
             content_type=best_asset.content_type,
-            sha256=best_asset.sha256,
+            sha256=manifest_hash or best_asset.sha256,
             tag=best_asset.tag or resolved_tag,
         )
 

@@ -31,6 +31,8 @@ from sofc.models import (
     UpdateMethod,
 )
 
+from sofc.versioning import compare_versions, matches_concrete_version
+
 if TYPE_CHECKING:
     from sofc.cache import AppStorage
 
@@ -428,17 +430,10 @@ def upgrade_items(
 
         # ActionKind routing
         if item.action_kind == ActionKind.WINGET_UPGRADE:
-            cmd = [
-                "winget",
-                "upgrade",
-                "--id",
-                item.id,
-                "--exact",
-                "--silent",
-                "--accept-package-agreements",
-                "--accept-source-agreements",
-                "--disable-interactivity",
-            ]
+            cmd = _confirmed_winget_upgrade_command(item, "--silent")
+            if not cmd:
+                results.append(_stale_winget_result(item, UpdateMethod.SILENT.value))
+                continue
             res = _exec_upgrade_cmd(
                 item, cmd, idx, total, token, emit, stream_runner, is_winget=True
             )
@@ -896,24 +891,15 @@ def _resolve_download_source(
     )
     if prefer_github:
         gh_info = _try_github()
-        if gh_info.get("url"):
-            return gh_info
-        if item.provider != "winget" or item.metadata.get("github_preferred") is True:
-            gh_info["error"] = gh_info.get("error") or "GitHub 未找到适用安装包，可打开发布页检查"
-            return gh_info
+        if not gh_info.get("url"):
+            gh_info["error"] = gh_info.get("error") or "GitHub 未找到与所选目标一致的安装包，可打开发布页检查"
+        return gh_info
 
     wg_info = _default_installer_resolver(item, token) or {}
     if wg_info.get("url") or wg_info.get("is_store"):
         return wg_info
+    return {**wg_info, "error": wg_info.get("error") or "当前来源未提供该版本的安装包；未自动切换来源"}
 
-    if item.github_repo and not prefer_github:
-        gh_info = _try_github()
-        if gh_info.get("url"):
-            return gh_info
-        if gh_info.get("error"):
-            return gh_info
-
-    return wg_info
 
 
 def _download_url_atomic(
@@ -1598,6 +1584,42 @@ def install_files_sequential(
 # ---------------------------------------------------------------------------
 
 
+def _confirmed_winget_upgrade_command(item: PackageItem, mode: str) -> list[str]:
+    """Never install a different catalogue version than the one displayed."""
+    shown = (item.available or "").strip()
+    catalog = str(item.metadata.get("winget_available") or "").strip()
+    if not catalog and not (item.via_github or item.metadata.get("github_preferred")):
+        catalog = shown
+    if (not _is_winget_cli_target(item)
+        or not matches_concrete_version(catalog, shown)
+        or compare_versions(item.installed, catalog) != -1
+    ):
+        return []
+    cmd = ["winget", "upgrade", "--id", item.id, "--exact", "--source", "winget",
+           "--version", catalog, mode, "--accept-package-agreements",
+           "--accept-source-agreements"]
+    if mode == "--silent":
+        cmd.append("--disable-interactivity")
+    scope = str(item.metadata.get("installed_scope") or "").lower()
+    if scope in {"user", "machine"}:
+        cmd.extend(["--scope", scope])
+    architecture = str(item.metadata.get("installed_architecture") or "").lower()
+    if architecture in {"x64", "x86", "arm64"}:
+        cmd.extend(["--architecture", architecture])
+    installer_kind = str(item.metadata.get("installed_installer_type") or "").lower()
+    if installer_kind:
+        cmd.extend(["--installer-type", installer_kind])
+    return cmd
+
+
+def _stale_winget_result(item: PackageItem, method: str) -> ActionResult:
+    return ActionResult(
+        item_key=item.key, item_name=item.name, action_kind=item.action_kind,
+        ok=False, message="当前显示的版本与 WinGet 更新目标不一致，请重新扫描后再操作",
+        method=method,
+    )
+
+
 def _is_winget_cli_target(item: PackageItem) -> bool:
     return (
         (item.provider or "").strip().lower() == "winget"
@@ -1712,14 +1734,21 @@ def execute_items(
         if not supported:
             supported = [UpdateMethod.READ_ONLY.value]
 
-        if clean_override and (
-            clean_override in supported
-            or (
-                clean_override == UpdateMethod.DOWNLOAD.value
-                and bool(item.github_repo)
-                and item.action_kind != ActionKind.OPEN_STORE
-            )
-        ):
+        if clean_override:
+            if (
+                clean_override not in supported
+                and not (
+                    clean_override == UpdateMethod.DOWNLOAD.value
+                    and bool(item.github_repo)
+                    and item.action_kind != ActionKind.OPEN_STORE
+                )
+            ):
+                results.append(ActionResult(
+                    item_key=item.key, item_name=item.name, action_kind=item.action_kind,
+                    ok=False, method=clean_override,
+                    message="当前项目不支持所选更新方式；未自动切换来源或操作",
+                ))
+                continue
             method = clean_override
         else:
             pref = (item.preferred_method or "").strip().lower()
@@ -1740,17 +1769,10 @@ def execute_items(
         # ---- 1. SILENT ----
         if method == UpdateMethod.SILENT.value:
             if _is_winget_cli_target(item):
-                cmd = [
-                    "winget",
-                    "upgrade",
-                    "--id",
-                    item.id,
-                    "--exact",
-                    "--silent",
-                    "--accept-package-agreements",
-                    "--accept-source-agreements",
-                    "--disable-interactivity",
-                ]
+                cmd = _confirmed_winget_upgrade_command(item, "--silent")
+                if not cmd:
+                    results.append(_stale_winget_result(item, UpdateMethod.SILENT.value))
+                    continue
                 results.append(
                     _exec_upgrade_cmd(
                         item,
@@ -1843,16 +1865,10 @@ def execute_items(
         # ---- 2. INTERACTIVE ----
         elif method == UpdateMethod.INTERACTIVE.value:
             if _is_winget_cli_target(item):
-                cmd = [
-                    "winget",
-                    "upgrade",
-                    "--id",
-                    item.id,
-                    "--exact",
-                    "--interactive",
-                    "--accept-package-agreements",
-                    "--accept-source-agreements",
-                ]
+                cmd = _confirmed_winget_upgrade_command(item, "--interactive")
+                if not cmd:
+                    results.append(_stale_winget_result(item, UpdateMethod.INTERACTIVE.value))
+                    continue
                 emit(
                     ActionEvent(
                         item_key=item.key,
