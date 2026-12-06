@@ -1,13 +1,47 @@
 name: Build Windows EXE
 
 on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  test:
+    name: Test Windows code
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install runtime dependencies
+        run: python -m pip install "."
+      - name: Run tests with isolated Tk lifecycles
+        shell: pwsh
+        run: |
+          # Give each test module a fresh process so later worker threads
+          # cannot collect Tk widgets left over from another module.
+          $modules = Get-ChildItem -LiteralPath tests -Filter 'test_*.py' -File | Sort-Object Name
+          if (-not $modules) { throw 'No test modules found' }
+          foreach ($module in $modules) {
+            python -m unittest "tests.$($module.BaseName)"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
   build:
+    name: Package Windows x64 EXE
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')
+    needs: test
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -20,22 +54,11 @@ jobs:
           architecture: x64
       - name: Install build dependencies
         run: python -m pip install ".[build]"
-      - name: Run tests with isolated Tk lifecycles
-        shell: pwsh
-        run: |
-          # Give each test module a fresh process so later worker threads
-          # cannot collect Tk widgets left over from another module.
-          $modules = Get-ChildItem -LiteralPath tests -Filter 'test_*.py' -File | Sort-Object Name
-          if (-not $modules) { throw 'No test modules found' }
-          foreach ($module in $modules) {
-            python -m unittest "tests.$($module.BaseName)"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
       - name: Package EXE
         shell: pwsh
         run: |
           $webDir = (Resolve-Path -LiteralPath 'sofc/ui/web').Path
-          python -m PyInstaller --onefile --windowed --noconfirm --name UpdateChecker --distpath dist --workpath build/pyinstaller --specpath build --add-data "$($webDir):sofc/ui/web" update_checker.py
+          python -m PyInstaller --onefile --windowed --noconfirm --name UpdateScout --distpath dist --workpath build/pyinstaller --specpath build --add-data "$($webDir):sofc/ui/web" update_checker.py
       - name: Verify bundled web UI assets
         shell: pwsh
         run: |
@@ -43,7 +66,7 @@ jobs:
           from PyInstaller.archive.readers import CArchiveReader
           from pathlib import Path
 
-          archive = CArchiveReader("dist/UpdateChecker.exe")
+          archive = CArchiveReader("dist/UpdateScout.exe")
           entries = {name.replace(chr(92), "/"): name for name in archive.toc}
           for filename in ("index.html", "app.js", "styles.css"):
               path = "sofc/ui/web/" + filename
@@ -54,7 +77,7 @@ jobs:
       - name: Verify x64 executable and write checksum
         shell: pwsh
         run: |
-          $exe = Join-Path $PWD 'dist/UpdateChecker.exe'
+          $exe = Join-Path $PWD 'dist/UpdateScout.exe'
           $bytes = [System.IO.File]::ReadAllBytes($exe)
           $offset = [BitConverter]::ToInt32($bytes, 0x3c)
           if ([BitConverter]::ToUInt16($bytes, 0) -ne 0x5a4d -or
@@ -65,12 +88,52 @@ jobs:
           $p = Start-Process -FilePath $exe -ArgumentList '--help' -WindowStyle Hidden -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "EXE smoke test failed: $($p.ExitCode)" }
           $sha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$sha  UpdateChecker.exe" | Set-Content -LiteralPath 'dist/UpdateChecker.exe.sha256' -Encoding ascii
+          "$sha  UpdateScout.exe" | Set-Content -LiteralPath 'dist/UpdateScout.exe.sha256' -Encoding ascii
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: UpdateChecker-windows-x64
+          name: UpdateScout-windows-x64
           path: |
-            dist/UpdateChecker.exe
-            dist/UpdateChecker.exe.sha256
+            dist/UpdateScout.exe
+            dist/UpdateScout.exe.sha256
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    name: Publish tagged release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: UpdateScout-windows-x64
+          path: dist
+      - name: Verify tag, commit and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          target="$(git rev-parse 'HEAD^{commit}')"
+          git merge-base --is-ancestor "$target" refs/remotes/origin/main
+          current="$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -1 | cut -f1)"
+          test "$target" = "$current"
+          (cd dist && sha256sum --check UpdateScout.exe.sha256)
+      - name: Publish without replacing an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" dist/UpdateScout.exe dist/UpdateScout.exe.sha256 \
+            --verify-tag --title "UpdateScout $GITHUB_REF_NAME" --generate-notes
